@@ -144,13 +144,18 @@ export default {
                 this.$emit('selected', this.questions[index]._id)
         },
         async refreshQuestions() {
+            // Ignore replies to anything but the latest request
+            const request = this.latestRequest = {}
             this.loading = true
             this.questions = []
             try {
-                this.questions = await ServerTalker.loadLibrary(this.selectedEvent.name, this.selectedTopics.map(topic => topic.name) || [], this.showHidden)
+                const questions = await ServerTalker.loadLibrary(this.selectedEvent.name, this.selectedTopics.map(topic => topic.name) || [], this.showHidden)
+                if (request !== this.latestRequest) return
+                this.questions = questions
                 this.messages.loadQuestion = ''
                 this.$forceUpdate()
             } catch(err) {
+                if (request !== this.latestRequest) return
                 this.messages.loadQuestion = err.message
                 this.questions = []
             }

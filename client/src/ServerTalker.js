@@ -1,14 +1,19 @@
 import axios from 'axios'
 import { getInstance } from './auth'
+import { cached, hasCached, invalidate } from './cache'
 
 const url = window.location.protocol + '//' + window.location.host + '/api/'
 
-// How long a fetched events list is reused before it is requested again
-const EVENTS_TTL = 10 * 60 * 1000
+const MINUTE = 60 * 1000
+// Lists that mostly change through this user's own actions, which invalidate them
+const LONG_TTL = 10 * MINUTE
+// Lists that change whenever anyone solves a question
+const SHORT_TTL = MINUTE
 
-// Cached events request: { promise, fetchedAt }. Holding the promise lets
-// callers share a request that is still in flight.
-let eventsCache = null
+// Cached lists affected by event changes / by solving a question.
+// Performance stats only cover events that exist.
+const EVENT_GROUPS = ['events', 'performance', 'profile']
+const SOLVE_GROUPS = ['library', 'performance', 'profile', 'ranking']
 
 /**
  * Static API client. Reads JWT from auth store automatically.
@@ -38,7 +43,18 @@ class ServerTalker {
         const res = await axios.get(url + endpoint, {
             headers: this._headers()
         })
+        if (res.data.status === false) throw res.data
         return res.data
+    }
+
+    // Run a write, then drop the cached lists it affects (even if it failed,
+    // since the server may have applied it)
+    static async _write(groups, request) {
+        try {
+            return await request()
+        } finally {
+            invalidate(...groups)
+        }
     }
 
     // --- Questions ---
@@ -59,12 +75,15 @@ class ServerTalker {
     }
 
     static async loadLibrary(event, topicsNames, showHidden = false) {
-        const data = await this.post('question/loadLibrary', { event, topicsNames, showHidden })
+        const args = { event, topicsNames, showHidden }
+        const data = await cached('library:' + JSON.stringify(args), LONG_TTL,
+            () => this.post('question/loadLibrary', args))
         return data.questions
     }
 
     static async submitSolution(solution, questionID) {
-        return this.post('question/submitSolution', { solution, questionID })
+        return this._write(SOLVE_GROUPS, () =>
+            this.post('question/submitSolution', { solution, questionID }))
     }
 
     static async mockSubmitSolution(question) {
@@ -72,18 +91,22 @@ class ServerTalker {
     }
 
     static async addQuestion(question) {
-        return this.post('question/addQuestion', { question })
+        return this._write(['library'], () =>
+            this.post('question/addQuestion', { question }))
     }
 
     static async updateQuestion(questionID, question) {
-        return this.post('question/updateQuestion', { questionID, question })
+        return this._write(['library'], () =>
+            this.post('question/updateQuestion', { questionID, question }))
     }
 
     static async deleteQuestion(questionID) {
-        const res = await axios.delete(url + 'question/deleteQuestion/' + questionID, {
-            headers: this._headers()
+        return this._write(['library'], async () => {
+            const res = await axios.delete(url + 'question/deleteQuestion/' + questionID, {
+                headers: this._headers()
+            })
+            return res.data
         })
-        return res.data
     }
 
     // --- Permissions ---
@@ -95,19 +118,9 @@ class ServerTalker {
 
     // --- Events ---
 
-    // Served from the cache when possible; pass { fresh: true } to bypass it.
-    static async getEvents({ fresh = false } = {}) {
-        if (fresh || !eventsCache || Date.now() - eventsCache.fetchedAt > EVENTS_TTL) {
-            const entry = { promise: this._fetchEvents(), fetchedAt: Date.now() }
-            eventsCache = entry
-            // Don't cache failures
-            entry.promise.catch(() => {
-                if (eventsCache === entry) eventsCache = null
-            })
-        }
-        const events = await eventsCache.promise
-        // Pages modify the events they get (e.g. topic.checked), so hand out copies
-        return JSON.parse(JSON.stringify(events))
+    // Cached; pass { fresh: true } to bypass the cache.
+    static async getEvents(options) {
+        return cached('events:', LONG_TTL, () => this._fetchEvents(), options)
     }
 
     // Warm the cache ahead of time. Errors are left for getEvents() callers.
@@ -117,28 +130,27 @@ class ServerTalker {
 
     static async _fetchEvents() {
         const data = await this.get('question/getEvents')
-        if (!data.events) throw data
         return data.events.sort((a, b) => a.name.localeCompare(b.name))
-    }
-
-    static _clearEventsCache() {
-        eventsCache = null
     }
 
     // --- Rankings ---
 
     static async getRanking(event, period = 'week', at = null) {
-        return this.post('question/getRanking', { event, period, at })
+        const args = { event, period, at }
+        return cached('ranking:' + JSON.stringify(args), SHORT_TTL,
+            () => this.post('question/getRanking', args))
     }
 
     // --- Performance ---
 
     static async getPerformance() {
-        return this.post('question/getPerformance')
+        return cached('performance:', LONG_TTL,
+            () => this.post('question/getPerformance'))
     }
 
     static async getPublicProfile(userID) {
-        return this.get('question/publicProfile/' + userID)
+        return cached('profile:' + userID, SHORT_TTL,
+            () => this.get('question/publicProfile/' + userID))
     }
 
     // --- Tests ---
@@ -148,15 +160,18 @@ class ServerTalker {
     }
 
     static async submitTest(testID, testSolutions) {
-        return this.post('question/submitTest', { testID, testSolutions })
+        return this._write(['tests'], () =>
+            this.post('question/submitTest', { testID, testSolutions }))
     }
 
     static async addTest(test) {
-        return this.post('question/addTest', { test })
+        return this._write(['tests'], () =>
+            this.post('question/addTest', { test }))
     }
 
     static async getTests(event) {
-        return this.post('question/loadTests', { event })
+        return cached('tests:' + event, LONG_TTL,
+            () => this.post('question/loadTests', { event }))
     }
 
     // --- MADTON ---
@@ -172,60 +187,64 @@ class ServerTalker {
     // --- Admin: Events ---
 
     static async addEvent(name) {
-        try {
-            return await this.post('question/addEvent', { name, topics: [] })
-        } finally {
-            this._clearEventsCache()
-        }
+        return this._write(EVENT_GROUPS, () =>
+            this.post('question/addEvent', { name, topics: [] }))
     }
 
     static async updateEvent(eventId, name, topics) {
-        try {
+        return this._write(EVENT_GROUPS, async () => {
             const res = await axios.patch(url + 'question/updateEvent/' + eventId, { name, topics }, {
                 headers: this._headers()
             })
             return res.data
-        } finally {
-            this._clearEventsCache()
-        }
+        })
     }
 
     static async deleteEvent(eventId) {
-        try {
+        return this._write(EVENT_GROUPS, async () => {
             const res = await axios.delete(url + 'question/deleteEvent/' + eventId, {
                 headers: this._headers()
             })
             return res.data
-        } finally {
-            this._clearEventsCache()
-        }
+        })
     }
 
     // --- Admin: Users ---
 
-    static async getUsers() {
-        return this.get('auth/admin/users')
+    // Cached; pass { fresh: true } to bypass the cache.
+    static async getUsers(options) {
+        return cached('users:', LONG_TTL, () => this.get('auth/admin/users'), options)
+    }
+
+    static hasCachedUsers() {
+        return hasCached('users:')
     }
 
     static async updateUserRole(userId, role) {
-        const res = await axios.patch(url + 'auth/admin/users/' + userId + '/role', { role }, {
-            headers: this._headers()
+        return this._write(['users'], async () => {
+            const res = await axios.patch(url + 'auth/admin/users/' + userId + '/role', { role }, {
+                headers: this._headers()
+            })
+            return res.data
         })
-        return res.data
     }
 
     static async updateUserPermissions(userId, permissions) {
-        const res = await axios.patch(url + 'auth/admin/users/' + userId + '/permissions', { permissions }, {
-            headers: this._headers()
+        return this._write(['users'], async () => {
+            const res = await axios.patch(url + 'auth/admin/users/' + userId + '/permissions', { permissions }, {
+                headers: this._headers()
+            })
+            return res.data
         })
-        return res.data
     }
 
     static async deleteUser(userId) {
-        const res = await axios.delete(url + 'auth/admin/users/' + userId, {
-            headers: this._headers()
+        return this._write(['users', 'profile', 'ranking'], async () => {
+            const res = await axios.delete(url + 'auth/admin/users/' + userId, {
+                headers: this._headers()
+            })
+            return res.data
         })
-        return res.data
     }
 }
 

@@ -75,12 +75,16 @@ export default {
         },
 
         async update() {
+            // Ignore replies to anything but the latest request
+            const request = this.latestRequest = {}
             this.loading = true
             try {
                 const reply = await ServerTalker.getTests(this.selectedEvent.name)
+                if (request !== this.latestRequest) return
                 this.tests = reply.tests
                 this.messages.loadQuestion = ''
             } catch(err) {
+                if (request !== this.latestRequest) return
                 this.messages.loadQuestion = err.message
             }
             this.loading = false
