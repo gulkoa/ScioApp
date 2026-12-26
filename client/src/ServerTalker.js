@@ -99,6 +99,10 @@ class ServerTalker {
         return this.post('question/getRanking', { event, period, at })
     }
 
+    static async getOverallRanking(period = 'week', at = null) {
+        return this.post('question/getRanking', { overall: true, period, at })
+    }
+
     // --- Performance ---
 
     static async getPerformance() {
