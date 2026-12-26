@@ -229,7 +229,7 @@ export default {
     async loadEvents() {
       this.eventsLoading = true
       try {
-        this.events = await ServerTalker.getEvents()
+        this.events = await ServerTalker.getEvents({ fresh: true })
       } catch (err) {
         this.error = err.message || 'Failed to load events'
       }

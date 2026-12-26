@@ -32,13 +32,17 @@
 
 <script>
 import Header from './components/Header.vue'
+import ServerTalker from './ServerTalker'
 
 export default {
   name: 'App',
   components: { Header },
   async created() {
     // Initialize auth (restore session from localStorage)
-    await this.$auth.init()
+    const authReady = this.$auth.init()
+    // init() sets the stored token synchronously, so events can load in parallel
+    if (this.$auth.token) ServerTalker.preloadEvents()
+    await authReady
 
     // Save intended destination so Login can redirect back after auth
     if (!this.$auth.isAuthenticated && !this.isPublicPage) {

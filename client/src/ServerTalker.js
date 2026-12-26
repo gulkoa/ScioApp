@@ -3,6 +3,13 @@ import { getInstance } from './auth'
 
 const url = window.location.protocol + '//' + window.location.host + '/api/'
 
+// How long a fetched events list is reused before it is requested again
+const EVENTS_TTL = 10 * 60 * 1000
+
+// Cached events request: { promise, fetchedAt }. Holding the promise lets
+// callers share a request that is still in flight.
+let eventsCache = null
+
 /**
  * Static API client. Reads JWT from auth store automatically.
  * All methods return promises.
@@ -88,9 +95,34 @@ class ServerTalker {
 
     // --- Events ---
 
-    static async getEvents() {
+    // Served from the cache when possible; pass { fresh: true } to bypass it.
+    static async getEvents({ fresh = false } = {}) {
+        if (fresh || !eventsCache || Date.now() - eventsCache.fetchedAt > EVENTS_TTL) {
+            const entry = { promise: this._fetchEvents(), fetchedAt: Date.now() }
+            eventsCache = entry
+            // Don't cache failures
+            entry.promise.catch(() => {
+                if (eventsCache === entry) eventsCache = null
+            })
+        }
+        const events = await eventsCache.promise
+        // Pages modify the events they get (e.g. topic.checked), so hand out copies
+        return JSON.parse(JSON.stringify(events))
+    }
+
+    // Warm the cache ahead of time. Errors are left for getEvents() callers.
+    static preloadEvents() {
+        this.getEvents().catch(() => {})
+    }
+
+    static async _fetchEvents() {
         const data = await this.get('question/getEvents')
-        return (data.events || []).sort((a, b) => a.name.localeCompare(b.name))
+        if (!data.events) throw data
+        return data.events.sort((a, b) => a.name.localeCompare(b.name))
+    }
+
+    static _clearEventsCache() {
+        eventsCache = null
     }
 
     // --- Rankings ---
@@ -140,21 +172,33 @@ class ServerTalker {
     // --- Admin: Events ---
 
     static async addEvent(name) {
-        return this.post('question/addEvent', { name, topics: [] })
+        try {
+            return await this.post('question/addEvent', { name, topics: [] })
+        } finally {
+            this._clearEventsCache()
+        }
     }
 
     static async updateEvent(eventId, name, topics) {
-        const res = await axios.patch(url + 'question/updateEvent/' + eventId, { name, topics }, {
-            headers: this._headers()
-        })
-        return res.data
+        try {
+            const res = await axios.patch(url + 'question/updateEvent/' + eventId, { name, topics }, {
+                headers: this._headers()
+            })
+            return res.data
+        } finally {
+            this._clearEventsCache()
+        }
     }
 
     static async deleteEvent(eventId) {
-        const res = await axios.delete(url + 'question/deleteEvent/' + eventId, {
-            headers: this._headers()
-        })
-        return res.data
+        try {
+            const res = await axios.delete(url + 'question/deleteEvent/' + eventId, {
+                headers: this._headers()
+            })
+            return res.data
+        } finally {
+            this._clearEventsCache()
+        }
     }
 
     // --- Admin: Users ---
