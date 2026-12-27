@@ -282,11 +282,14 @@ export default {
     },
 
     async loadLeaderboard() {
+      // Ignore replies to anything but the latest request
+      const request = this.latestRequest = {}
       this.loading = true
       try {
         const data = this.overall
           ? await ServerTalker.getOverallRanking(this.period, this.anchor)
           : await ServerTalker.getRanking(this.selectedEvent, this.period, this.anchor)
+        if (request !== this.latestRequest) return
         this.users = data.users
         this.placePoints = data.placePoints
         this.history = data.history || []
@@ -307,6 +310,7 @@ export default {
           this.periodLabel = null
         }
       } catch (err) {
+        if (request !== this.latestRequest) return
         this.users = []
         this.history = []
       }

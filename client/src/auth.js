@@ -1,5 +1,6 @@
 import Vue from 'vue'
 import axios from 'axios'
+import { invalidate } from './cache'
 
 const url = window.location.protocol + '//' + window.location.host + '/api/auth/'
 
@@ -122,6 +123,8 @@ export const useAuth = () => {
             this.token = res.data.token
             localStorage.setItem('token', res.data.token)
           }
+          // Name and avatar appear in these cached lists
+          invalidate('users', 'profile', 'ranking')
           return res.data
         } catch {
           return { status: false, message: 'Network error' }
@@ -203,6 +206,8 @@ export const useAuth = () => {
               localStorage.setItem('token', res.data.token)
             }
           }
+          // Name and avatar appear in these cached lists
+          invalidate('users', 'profile', 'ranking')
           return res.data
         } catch {
           return { status: false, message: 'Network error' }

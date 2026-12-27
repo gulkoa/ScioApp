@@ -81,7 +81,7 @@
             <!-- Role: only admins can change roles -->
             <td>
               <select v-if="isAdmin" class="form-select form-select-sm" style="width:120px"
-                      :value="user.role" @change="changeRole(user, $event.target.value)">
+                      :value="user.role" :disabled="!usersFresh" @change="changeRole(user, $event.target.value)">
                 <option value="student">Student</option>
                 <option value="captain">Captain</option>
                 <option value="admin">Admin</option>
@@ -113,6 +113,7 @@
             <td v-if="isAdmin">
               <button class="btn btn-sm btn-outline-danger"
                       v-if="user.id !== currentUserId"
+                      :disabled="!usersFresh"
                       @click="removeUser(user)">
                 Delete
               </button>
@@ -137,6 +138,7 @@ export default {
     return {
       users: [],
       loading: true,
+      usersFresh: false,
       error: null,
       success: null,
       allPermissions: ['read:db', 'add:db', 'propose:db', 'read:reports', 'manage:db', 'manage:ec', 'manage:c', 'manage:coaches'],
@@ -165,8 +167,15 @@ export default {
     async loadUsers() {
       this.loading = true
       try {
-        const data = await ServerTalker.getUsers()
+        // Show the cached list right away, but keep it read-only until the
+        // fresh one arrives: permission edits overwrite the user's whole list
+        if (ServerTalker.hasCachedUsers()) {
+          this.users = (await ServerTalker.getUsers()).users
+          this.loading = false
+        }
+        const data = await ServerTalker.getUsers({ fresh: true })
         this.users = data.users
+        this.usersFresh = true
       } catch (err) {
         this.error = err.message || 'Failed to load users'
       }
@@ -175,6 +184,7 @@ export default {
 
     // Captains can only edit permissions on students
     canEditPerms(user) {
+      if (!this.usersFresh) return false
       if (this.isAdmin) return true
       if (this.isCaptain && user.role === 'student') return true
       return false
@@ -229,7 +239,7 @@ export default {
     async loadEvents() {
       this.eventsLoading = true
       try {
-        this.events = await ServerTalker.getEvents()
+        this.events = await ServerTalker.getEvents({ fresh: true })
       } catch (err) {
         this.error = err.message || 'Failed to load events'
       }
