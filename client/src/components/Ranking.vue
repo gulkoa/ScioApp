@@ -7,9 +7,11 @@
       <div class="d-flex align-items-center gap-3 flex-wrap">
         <div class="dropdown">
           <button class="btn dropdown-toggle" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false" data-bs-toggle="dropdown">
-            {{ selectedEvent || 'Select the event' }}
+            {{ overall ? 'All events' : (selectedEvent || 'Select the event') }}
           </button>
           <div class="dropdown-menu">
+            <button class="btn dropdown-item" @click="selectOverall">All events</button>
+            <div class="dropdown-divider"></div>
             <button class="btn dropdown-item" v-for="(event, index) in events" :key="index" @click="selectEvent(event)">{{event.name}}</button>
           </div>
         </div>
@@ -50,18 +52,21 @@
     </div>
 
     <!-- Empty state -->
-    <div v-else-if="selectedEvent && users && users.length === 0" class="text-center text-muted my-5">
+    <div v-else-if="hasSelection && users && users.length === 0" class="text-center text-muted my-5">
       <p class="h5">No submissions {{ emptyPeriodPhrase }}</p>
       <p>Be the first to solve a problem!</p>
     </div>
 
     <!-- Prompt to select -->
-    <div v-else-if="!selectedEvent" class="text-center text-muted my-5">
+    <div v-else-if="!hasSelection" class="text-center text-muted my-5">
       <p class="h5">Select an event to see the leaderboard</p>
     </div>
 
     <!-- Leaderboard -->
     <div v-else-if="users && users.length > 0">
+      <p v-if="overall && placePoints" class="text-muted small text-center">
+        Points for each event, from 1st place down: {{ placePoints.join(', ') }}. Totals are summed across all events.
+      </p>
 
       <!-- Top 3 podium -->
       <div class="d-flex justify-content-center align-items-stretch gap-3 mb-4" v-if="users.length >= 1">
@@ -76,7 +81,7 @@
           <div class="podium-info">
             <p class="fw-bold mb-0"><router-link :to="'/profile/' + users[1].userID" class="text-decoration-none text-reset">{{ users[1].name }}</router-link></p>
             <p class="text-muted small mb-0">{{ users[1].solved }} solved</p>
-            <p class="h5 mb-0">{{ users[1].score.toLocaleString() }}</p>
+            <p class="h5 mb-0">{{ users[1].score.toLocaleString() }}{{ overall ? ' pts' : '' }}</p>
           </div>
         </div>
 
@@ -90,7 +95,7 @@
           <div class="podium-info">
             <p class="fw-bold mb-0"><router-link :to="'/profile/' + users[0].userID" class="text-decoration-none text-reset">{{ users[0].name }}</router-link></p>
             <p class="text-muted small mb-0">{{ users[0].solved }} solved</p>
-            <p class="h4 mb-0">{{ users[0].score.toLocaleString() }}</p>
+            <p class="h4 mb-0">{{ users[0].score.toLocaleString() }}{{ overall ? ' pts' : '' }}</p>
           </div>
         </div>
 
@@ -104,33 +109,41 @@
           <div class="podium-info">
             <p class="fw-bold mb-0"><router-link :to="'/profile/' + users[2].userID" class="text-decoration-none text-reset">{{ users[2].name }}</router-link></p>
             <p class="text-muted small mb-0">{{ users[2].solved }} solved</p>
-            <p class="h5 mb-0">{{ users[2].score.toLocaleString() }}</p>
+            <p class="h5 mb-0">{{ users[2].score.toLocaleString() }}{{ overall ? ' pts' : '' }}</p>
           </div>
         </div>
       </div>
 
-      <!-- Rest of the leaderboard -->
-      <div v-if="users.length > 3" class="card">
+      <!-- Rest of the leaderboard (everyone, for overall, to show placements) -->
+      <div v-if="tableUsers.length > 0" class="card table-responsive">
         <table class="table table-hover mb-0 align-middle">
           <thead class="table-light">
             <tr>
               <th style="width:60px" class="text-center">#</th>
               <th>Name</th>
               <th class="text-center">Solved</th>
-              <th class="text-center">Avg Time</th>
-              <th class="text-end">Score</th>
+              <th v-if="overall">Placements</th>
+              <th v-else class="text-center">Avg Time</th>
+              <th class="text-end">{{ overall ? 'Points' : 'Score' }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(user, index) in users.slice(3)" :key="user.userID"
+            <tr v-for="(user, index) in tableUsers" :key="user.userID"
                 :class="{ 'table-info': user.userID === currentUserId }">
-              <td class="text-center text-muted">{{ index + 4 }}</td>
+              <td class="text-center text-muted">{{ index + tableOffset + 1 }}</td>
               <td class="fw-bold">
                 <img v-if="user.picture" :src="user.picture" class="table-avatar me-2" alt="">
                 <router-link :to="'/profile/' + user.userID" class="text-decoration-none text-reset">{{ user.name }}</router-link>
               </td>
               <td class="text-center">{{ user.solved }}</td>
-              <td class="text-center text-muted">{{ formatAvgTime(user) }}</td>
+              <td v-if="overall">
+                <span
+                  v-for="p in user.placements" :key="p.event"
+                  class="badge bg-light text-dark border me-1"
+                  :title="`${p.points} pts`"
+                >{{ p.event }} #{{ p.place }}</span>
+              </td>
+              <td v-else class="text-center text-muted">{{ formatAvgTime(user) }}</td>
               <td class="text-end">{{ user.score.toLocaleString() }}</td>
             </tr>
           </tbody>
@@ -139,7 +152,7 @@
     </div>
 
     <!-- Tiny calendar of past winners -->
-    <div v-if="selectedEvent && history && history.length > 0" class="mt-5">
+    <div v-if="hasSelection && history && history.length > 0" class="mt-5">
       <h5 class="mb-3">
         {{ period === 'month' ? 'Monthly Champions' : 'Weekly Champions' }}
         <small class="text-muted fw-normal">— who took 1st each {{ period }}</small>
@@ -187,6 +200,9 @@ export default {
     return {
       events: [],
       selectedEvent: null,
+      // True when viewing the cross-event leaderboard instead of selectedEvent
+      overall: false,
+      placePoints: null,
       users: null,
       periodLabel: null,
       loading: false,
@@ -203,6 +219,16 @@ export default {
     }
   },
   computed: {
+    hasSelection() {
+      return this.overall || !!this.selectedEvent
+    },
+    // The podium covers the top 3; overall repeats them to show placements
+    tableOffset() {
+      return this.overall ? 0 : 3
+    },
+    tableUsers() {
+      return this.users ? this.users.slice(this.tableOffset) : []
+    },
     currentUserId() {
       return this.$auth.user ? this.$auth.user.id : null
     },
@@ -221,7 +247,13 @@ export default {
     if (saved) this.selectEvent(saved)
   },
   methods: {
+    selectOverall() {
+      this.overall = true
+      this.loadLeaderboard()
+    },
+
     selectEvent(event) {
+      this.overall = false
       this.selectedEvent = event.name
       saveEventName(event.name)
       this.loadLeaderboard()
@@ -231,7 +263,7 @@ export default {
       if (this.period === p) return
       this.period = p
       this.anchor = null
-      if (this.selectedEvent) this.loadLeaderboard()
+      if (this.hasSelection) this.loadLeaderboard()
     },
 
     backToCurrent() {
@@ -254,9 +286,12 @@ export default {
       const request = this.latestRequest = {}
       this.loading = true
       try {
-        const data = await ServerTalker.getRanking(this.selectedEvent, this.period, this.anchor)
+        const data = this.overall
+          ? await ServerTalker.getOverallRanking(this.period, this.anchor)
+          : await ServerTalker.getRanking(this.selectedEvent, this.period, this.anchor)
         if (request !== this.latestRequest) return
         this.users = data.users
+        this.placePoints = data.placePoints
         this.history = data.history || []
 
         if (this.period === 'all') {

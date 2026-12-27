@@ -11,8 +11,8 @@ const LONG_TTL = 10 * MINUTE
 const SHORT_TTL = MINUTE
 
 // Cached lists affected by event changes / by solving a question.
-// Performance stats only cover events that exist.
-const EVENT_GROUPS = ['events', 'performance', 'profile']
+// Performance stats and the overall ranking only cover events that exist.
+const EVENT_GROUPS = ['events', 'performance', 'profile', 'ranking']
 const SOLVE_GROUPS = ['library', 'performance', 'profile', 'ranking']
 
 /**
@@ -137,6 +137,12 @@ class ServerTalker {
 
     static async getRanking(event, period = 'week', at = null) {
         const args = { event, period, at }
+        return cached('ranking:' + JSON.stringify(args), SHORT_TTL,
+            () => this.post('question/getRanking', args))
+    }
+
+    static async getOverallRanking(period = 'week', at = null) {
+        const args = { overall: true, period, at }
         return cached('ranking:' + JSON.stringify(args), SHORT_TTL,
             () => this.post('question/getRanking', args))
     }

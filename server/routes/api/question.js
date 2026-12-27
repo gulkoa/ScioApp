@@ -5,6 +5,7 @@ const axios = require('axios')
 const rateLimit = require('express-rate-limit')
 const { requirePermission, requireAdmin } = require('../../middleware/auth')
 const { primaryEmailOf } = require('./auth')
+const { PLACE_POINTS, aggregateScores, aggregateOverall } = require('../../lib/scoring')
 
 const submitLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -520,28 +521,13 @@ function startOfMonthUTC(date) {
     return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1))
 }
 
-// Helper: aggregate submissions into a sorted scores array
-function aggregateScores(submissions) {
-    const userMap = {}
-    for (const sub of submissions) {
-        if (!userMap[sub.userID]) {
-            userMap[sub.userID] = { userID: sub.userID, solved: 0, score: 0, totalTime: 0 }
-        }
-        const u = userMap[sub.userID]
-        u.solved++
-        const solveTime = sub.userSolution?.time || 0
-        u.totalTime += solveTime
-        const speedBonus = solveTime > 0 ? Math.max(0, 500 - solveTime / 10) : 0
-        u.score += 1000 + Math.round(speedBonus)
-    }
-    return Object.values(userMap).sort((a, b) => b.score - a.score)
-}
-
 // Leaderboard with weekly / monthly / all-time support and a "calendar" history
 // of past period winners (for the tiny calendar avatars view).
+// With `overall: true`, ranks across all events by points earned per place.
 router.post('/getRanking', requirePermission('read:db'), async (req, res) => {
     try {
-        let { event, period, at } = req.body
+        let { event, period, at, overall } = req.body
+        const aggregate = overall ? aggregateOverall : aggregateScores
         period = period === 'month' || period === 'all' ? period : 'week'
 
         // `at` lets the caller request the leaderboard for the period containing
@@ -559,7 +545,13 @@ router.post('/getRanking', requirePermission('read:db'), async (req, res) => {
         }
 
         // MADTON submissions are stored with event "Codebusters"
-        const eventFilter = event === 'Codebusters' ? { $in: ['Codebusters'] } : event
+        let eventFilter = event === 'Codebusters' ? { $in: ['Codebusters'] } : event
+        if (overall) {
+            const events = await db.events.find({}).toArray()
+            eventFilter = { $in: events.map(e => e.name) }
+        }
+        // Only the fields scoring needs; overall can span every submission
+        const projection = { userID: 1, event: 1, timestamp: 1, 'userSolution.time': 1 }
 
         // Current period submissions
         const currentMatch = {
@@ -567,8 +559,8 @@ router.post('/getRanking', requirePermission('read:db'), async (req, res) => {
             'checkReport.correct': true
         }
         if (periodStart) currentMatch.timestamp = { $gte: periodStart, $lt: periodEnd }
-        const submissions = await db.submissions.find(currentMatch).toArray()
-        let scores = aggregateScores(submissions)
+        const submissions = await db.submissions.find(currentMatch, { projection }).toArray()
+        let scores = aggregate(submissions)
 
         // Build a per-period history of winners (for the calendar view).
         // Always anchored to "now" so users can navigate to past periods.
@@ -601,14 +593,14 @@ router.post('/getRanking', requirePermission('read:db'), async (req, res) => {
                 event: eventFilter,
                 'checkReport.correct': true,
                 timestamp: { $gte: earliest, $lt: latest }
-            }).toArray()
+            }, { projection }).toArray()
 
             history = historyBuckets.map(b => {
                 const subs = histSubs.filter(s => {
                     const t = new Date(s.timestamp)
                     return t >= b.start && t < b.end
                 })
-                const ranked = aggregateScores(subs)
+                const ranked = aggregate(subs)
                 return {
                     start: b.start.toISOString(),
                     end: b.end.toISOString(),
@@ -643,6 +635,7 @@ router.post('/getRanking', requirePermission('read:db'), async (req, res) => {
         res.json({
             status: true,
             users: scores,
+            placePoints: overall ? PLACE_POINTS : null,
             period,
             periodStart: periodStart ? periodStart.toISOString() : null,
             periodEnd: periodEnd ? periodEnd.toISOString() : null,
